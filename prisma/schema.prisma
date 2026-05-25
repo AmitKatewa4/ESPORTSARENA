@@ -1,0 +1,399 @@
+// Esports Arena — Prisma schema
+// Multi-game tournament + auction platform.
+// `statSchema` and `formatCatalog` are JSON so new games are added without migrations.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ===================== Auth (NextAuth) =====================
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ===================== Users / Profiles / Teams =====================
+
+enum UserRole {
+  USER
+  ORGANIZER
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  handle        String?   @unique
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  bio           String?   @db.Text
+  country       String?
+  role          UserRole  @default(USER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // profile-ish
+  primaryGameIds String[]
+  socials        Json?
+
+  accounts        Account[]
+  sessions        Session[]
+  teamsCaptained  Team[]           @relation("CaptainOf")
+  teamMemberships TeamMember[]
+  organizedTourns Tournament[]     @relation("OrganizedTournaments")
+  registrations   Registration[]   @relation("SoloRegistration")
+  scoredMatches   Match[]          @relation("ScoredBy")
+  follows         Follow[]         @relation("Follower")
+  notifications   Notification[]
+  auctionPlayers  AuctionPlayer[]  @relation("PlayerInAuction")
+  disputesRaised  Dispute[]        @relation("RaisedBy")
+}
+
+model Team {
+  id            String       @id @default(cuid())
+  slug          String       @unique
+  name          String
+  logoUrl       String?
+  region        String?
+  captainId     String
+  captain       User         @relation("CaptainOf", fields: [captainId], references: [id])
+  isRecruiting  Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+
+  members         TeamMember[]
+  registrations   Registration[]  @relation("TeamRegistration")
+  matchesAsSideA  Match[]         @relation("SideA")
+  matchesAsSideB  Match[]         @relation("SideB")
+  auctionBudgets  AuctionBudget[]
+  auctionWins     AuctionPlayer[] @relation("WinningTeam")
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  userId   String
+  role     String   @default("player") // player | sub | coach
+  joinedAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+}
+
+// ===================== Games catalog =====================
+
+model Game {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  iconUrl       String?
+  coverUrl      String?
+  description   String?  @db.Text
+  // JSON describing the stat fields this game uses for live scoring + profile stats.
+  // Example FC26: { "fields": [{"key":"goals","label":"Goals","type":"int"},{"key":"assists","label":"Assists","type":"int"}] }
+  statSchema    Json
+  // Supported formats for tournaments of this game.
+  // Example: { "modes": ["1v1","squad-4","5v5"], "structures":["single-elim","double-elim","round-robin","swiss"] }
+  formatCatalog Json
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  tournaments Tournament[]
+}
+
+// ===================== Tournaments =====================
+
+enum TournamentStatus {
+  DRAFT
+  OPEN_REGISTRATION
+  REGISTRATION_CLOSED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum TournamentStructure {
+  SINGLE_ELIM
+  DOUBLE_ELIM
+  ROUND_ROBIN
+  SWISS
+  GROUPS_KNOCKOUT
+}
+
+enum EntryMode {
+  TEAM
+  SOLO
+}
+
+model Tournament {
+  id            String              @id @default(cuid())
+  slug          String              @unique
+  name          String
+  description   String?             @db.Text
+  rulesMd       String?             @db.Text
+  coverUrl      String?
+  gameId        String
+  game          Game                @relation(fields: [gameId], references: [id])
+  organizerId   String
+  organizer     User                @relation("OrganizedTournaments", fields: [organizerId], references: [id])
+  entryMode     EntryMode           @default(TEAM)
+  structure     TournamentStructure @default(SINGLE_ELIM)
+  status        TournamentStatus    @default(DRAFT)
+  slots         Int                 @default(16)
+  region        String?
+  isPublic      Boolean             @default(true)
+  inviteOnly    Boolean             @default(false)
+  startsAt      DateTime?
+  endsAt        DateTime?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  registrations Registration[]
+  matches       Match[]
+  bracket       Bracket?
+  auction       Auction?
+}
+
+enum RegistrationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+model Registration {
+  id            String             @id @default(cuid())
+  tournamentId  String
+  tournament    Tournament         @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  // exactly one of teamId / soloUserId is set, depending on tournament.entryMode
+  teamId        String?
+  team          Team?              @relation("TeamRegistration", fields: [teamId], references: [id])
+  soloUserId    String?
+  soloUser      User?              @relation("SoloRegistration", fields: [soloUserId], references: [id])
+  status        RegistrationStatus @default(PENDING)
+  seed          Int?
+  createdAt     DateTime           @default(now())
+
+  @@unique([tournamentId, teamId])
+  @@unique([tournamentId, soloUserId])
+}
+
+// ===================== Bracket / Matches =====================
+
+model Bracket {
+  id           String     @id @default(cuid())
+  tournamentId String     @unique
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  // Serialized bracket tree / round structure
+  structure    Json
+  generatedAt  DateTime   @default(now())
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  COMPLETED
+  DISPUTED
+  CANCELLED
+}
+
+model Match {
+  id            String      @id @default(cuid())
+  tournamentId  String
+  tournament    Tournament  @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  round         Int         @default(1)
+  matchNumber   Int         @default(1)
+  scheduledAt   DateTime?
+  roomCode      String?
+  status        MatchStatus @default(SCHEDULED)
+  scorerId      String?
+  scorer        User?       @relation("ScoredBy", fields: [scorerId], references: [id])
+  // For TEAM tournaments these reference Team; for SOLO see result.solo
+  sideAId       String?
+  sideA         Team?       @relation("SideA", fields: [sideAId], references: [id])
+  sideBId       String?
+  sideB         Team?       @relation("SideB", fields: [sideBId], references: [id])
+  // result JSON shape: { scoreA, scoreB, winnerSide: "A"|"B"|"draw", stats: { ...stat schema ... } }
+  result        Json?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime    @default(now())
+
+  stats         MatchStat[]
+  disputes      Dispute[]
+
+  @@index([tournamentId, round])
+}
+
+model MatchStat {
+  id            String  @id @default(cuid())
+  matchId       String
+  match         Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  // free-form participantId — could be userId or teamId depending on entry mode
+  participantId String
+  // shape governed by Game.statSchema
+  stats         Json
+
+  @@index([matchId])
+}
+
+// ===================== Auction =====================
+
+enum AuctionStatus {
+  DRAFT
+  LIVE
+  PAUSED
+  COMPLETED
+}
+
+model Auction {
+  id              String         @id @default(cuid())
+  tournamentId    String         @unique
+  tournament      Tournament     @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  status          AuctionStatus  @default(DRAFT)
+  defaultBudget   Int            @default(100000000) // 10 Cr default budget
+  bidIncrement    Int            @default(500000)    // 5 lakh default increment
+  bidTimerSeconds Int            @default(10)
+  currentPlayerId String?
+  currentBid      Int?
+  currentTeamId   String?
+  timerEndsAt     DateTime?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime       @default(now())
+
+  players         AuctionPlayer[]
+  budgets         AuctionBudget[]
+}
+
+enum AuctionPlayerStatus {
+  POOL
+  ON_BLOCK
+  SOLD
+  UNSOLD
+  WITHDRAWN
+}
+
+model AuctionPlayer {
+  id           String              @id @default(cuid())
+  auctionId    String
+  auction      Auction             @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  playerUserId String
+  player       User                @relation("PlayerInAuction", fields: [playerUserId], references: [id])
+  category     String              @default("UNCAPPED") // MARQUEE | A | B | C | UNCAPPED
+  basePrice    Int                 @default(1000000)    // 10 lakh
+  status       AuctionPlayerStatus @default(POOL)
+  soldTeamId   String?
+  soldTeam     Team?               @relation("WinningTeam", fields: [soldTeamId], references: [id])
+  soldPrice    Int?
+  orderIndex   Int                 @default(0)
+
+  @@unique([auctionId, playerUserId])
+  @@index([auctionId, status])
+}
+
+model AuctionBudget {
+  id              String  @id @default(cuid())
+  auctionId       String
+  auction         Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  teamId          String
+  team            Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  budgetTotal     Int
+  budgetRemaining Int
+
+  @@unique([auctionId, teamId])
+}
+
+// ===================== Social / Notifications =====================
+
+enum FollowTargetType {
+  USER
+  TEAM
+  TOURNAMENT
+}
+
+model Follow {
+  id          String           @id @default(cuid())
+  followerId  String
+  follower    User             @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  targetType  FollowTargetType
+  targetId    String
+  createdAt   DateTime         @default(now())
+
+  @@unique([followerId, targetType, targetId])
+  @@index([targetType, targetId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  payload   Json
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, readAt])
+}
+
+// ===================== Disputes =====================
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+model Dispute {
+  id           String        @id @default(cuid())
+  matchId      String
+  match        Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  raisedById   String
+  raisedBy     User          @relation("RaisedBy", fields: [raisedById], references: [id])
+  reason       String        @db.Text
+  evidenceUrls String[]
+  status       DisputeStatus @default(OPEN)
+  resolution   String?       @db.Text
+  createdAt    DateTime      @default(now())
+  resolvedAt   DateTime?
+}
